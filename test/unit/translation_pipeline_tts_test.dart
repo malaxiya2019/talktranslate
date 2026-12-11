@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:talktranslate/services/translation_pipeline.dart';
+import 'package:talktranslate/services/translation_service.dart';
 import 'package:talktranslate/services/tts_engine.dart';
 
 /// 可控的假 TTS：speak() 會停住，直到測試呼叫 finishCurrent()。
@@ -54,7 +55,45 @@ class FakeTtsEngine implements TtsEngine {
   }
 }
 
+class FakeStreamingTranslator extends TranslationService {
+  @override
+  Stream<String> translateStream(String text, String from, String to) async* {
+    yield '你';
+    yield '好';
+  }
+}
+
 void main() {
+  group('TranslationPipeline 串流翻译', () {
+    test('先產生中間結果，最後再產生完整譯文', () async {
+      final pipeline = TranslationPipeline(
+        tts: FakeTtsEngine(),
+        translator: FakeStreamingTranslator(),
+      );
+      pipeline.setLanguages('en-US', 'zh-CN');
+
+      final results = <TranslationResult>[];
+      final partials = <String>[];
+      String? finalText;
+      final sub = pipeline.onResult.listen(results.add);
+      pipeline.onMySpeechPartial = (_, translated) => partials.add(translated);
+      pipeline.onMySpeech = (_, translated) => finalText = translated;
+
+      await pipeline.processRecognizedSpeech('Hello');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(partials, ['你', '你好']);
+      expect(results.map((r) => r.translated).toList(), ['你', '你好', '你好']);
+      expect(results[0].isPartial, isTrue);
+      expect(results[1].isPartial, isTrue);
+      expect(results.last.isPartial, isFalse);
+      expect(finalText, '你好');
+
+      await sub.cancel();
+      pipeline.dispose();
+    });
+  });
+
   group('TranslationPipeline TTS 佇列', () {
     test('朗讀中只保留最新一段待播，避免積壓', () async {
       final tts = FakeTtsEngine();

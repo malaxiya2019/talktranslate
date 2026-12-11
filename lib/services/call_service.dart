@@ -103,6 +103,7 @@ class CallService {
     _stateMachine.onTimeout = _onTimeout;
     _stateMachine.onStateChange.listen(_onStateChange);
     pipeline.onMySpeech = _onMySpeech;
+    pipeline.onMySpeechPartial = _onMySpeechPartial;
     streamManager.onMySpeechComplete = (text, translated) {
       _onMySpeech(text, translated);
     };
@@ -625,6 +626,25 @@ class CallService {
     _mySpeechTranslated = '';
     _callId = '';
     _peerPhone = null;
+  }
+
+  /// 本端翻译的串流中间结果 → 只更新本地字幕，不发给对端。
+  /// 以 80ms 节流通知，避免 LLM 逐字输出造成 UI 過度重建。
+  DateTime _lastPartialAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  void _onMySpeechPartial(String text, String translated) {
+    _mySpeech = text;
+    _mySpeechTranslated = translated;
+
+    final now = DateTime.now();
+    if (now.difference(_lastPartialAt).inMilliseconds < 80) return;
+    _lastPartialAt = now;
+
+    _events.add({
+      'type': 'my_speech_partial',
+      'text': text,
+      'translated': translated,
+    });
   }
 
   /// 本端语音识别结果 → 更新字幕 + 发送给对面

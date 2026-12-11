@@ -6,7 +6,7 @@
 
 [![Build APK](https://github.com/malaxiya2019/talktranslate/actions/workflows/build-apk.yml/badge.svg)](https://github.com/malaxiya2019/talktranslate/actions/workflows/build-apk.yml)
 [![GitHub release](https://img.shields.io/badge/version-2.0.2-blue)](https://github.com/malaxiya2019/talktranslate/releases)
-![Tests](https://img.shields.io/badge/tests-255%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-266%20passing-brightgreen)
 
 </div>
 
@@ -23,6 +23,7 @@ Speak your language, the other person hears it in theirs.
 
 - 📞 **WebRTC 实时通话** — 全双工语音，低延迟
 - 🔁 **TURN 中继** — 登录后签发短期凭证，对称 NAT / CGNAT 下也能接通
+- ⚡ **流式翻译** — DeepSeek / OpenAI / Claude SSE 逐字回傳，字幕邊譯邊顯示
 - 🌍 **12 种语言互译** — 中/英/日/韩/西/法/德/葡/阿/泰/越/俄
 - 🤖 **多翻译引擎** — DeepSeek / OpenAI / Claude / DeepL / 百度
 - 🏠 **悬浮窗模式** — 通话中最小化，字幕实时显示
@@ -150,7 +151,7 @@ server/
 ## Testing / 测试
 
 ```bash
-flutter test               # Flutter 单元 + Widget 测试 255 项
+flutter test               # Flutter 单元 + Widget 测试 266 项（含弱网/超时/断流）
 cd server && npm test     # 服务端 26 项（信令/短信/PG/限流/HTTP）
 ```
 

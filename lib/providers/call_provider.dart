@@ -37,6 +37,7 @@ class CallProvider extends ChangeNotifier {
       case 'status':
       case 'subtitle':
       case 'my_speech':
+      case 'my_speech_partial':
       case 'toast':
       case 'call_record':
       case 'snapshot':

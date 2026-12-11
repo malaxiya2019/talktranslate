@@ -12,11 +12,15 @@ class TranslationResult {
   final String sourceLang;
   final String targetLang;
 
+  /// true 表示串流中的中間結果，false 表示最終譯文。
+  final bool isPartial;
+
   const TranslationResult({
     required this.original,
     required this.translated,
     required this.sourceLang,
     required this.targetLang,
+    this.isPartial = false,
   });
 }
 
@@ -52,12 +56,18 @@ class TranslationPipeline {
   /// 本端语音识别结果回调 (text, translated)
   void Function(String text, String translated)? onMySpeech;
 
+  /// 串流中間結果回調 (text, partialTranslated)，用於即時更新本地字幕。
+  void Function(String text, String translated)? onMySpeechPartial;
+
   final _resultCtl = StreamController<TranslationResult>.broadcast();
   Stream<TranslationResult> get onResult => _resultCtl.stream;
 
-  TranslationPipeline({EngineConfigService? config, TtsEngine? tts})
-    : _translator = TranslationService(config: config),
-      _tts = tts ?? FlutterTtsEngine() {
+  TranslationPipeline({
+    EngineConfigService? config,
+    TtsEngine? tts,
+    TranslationService? translator,
+  }) : _translator = translator ?? TranslationService(config: config),
+       _tts = tts ?? FlutterTtsEngine() {
     _initTts();
   }
 
@@ -223,10 +233,35 @@ class TranslationPipeline {
     unawaited(_processSpeechResult(text));
   }
 
+  /// 处理一段已识别的语音（STT 回调与测试共用入口）。
+  Future<void> processRecognizedSpeech(String text) =>
+      _processSpeechResult(text);
+
   Future<void> _processSpeechResult(String text) async {
     if (text.isEmpty) return;
+
+    final buffer = StringBuffer();
     try {
-      final translated = await _translator.translate(text, _myLang, _peerLang);
+      await for (final chunk in _translator.translateStream(
+        text,
+        _myLang,
+        _peerLang,
+      )) {
+        buffer.write(chunk);
+        final partial = buffer.toString();
+        _resultCtl.add(
+          TranslationResult(
+            original: text,
+            translated: partial,
+            sourceLang: _myLang,
+            targetLang: _peerLang,
+            isPartial: true,
+          ),
+        );
+        onMySpeechPartial?.call(text, partial);
+      }
+
+      final translated = buffer.toString();
       _resultCtl.add(
         TranslationResult(
           original: text,
