@@ -6,7 +6,7 @@
 
 [![Build APK](https://github.com/malaxiya2019/talktranslate/actions/workflows/build-apk.yml/badge.svg)](https://github.com/malaxiya2019/talktranslate/actions/workflows/build-apk.yml)
 [![GitHub release](https://img.shields.io/badge/version-2.0.2-blue)](https://github.com/malaxiya2019/talktranslate/releases)
-![Tests](https://img.shields.io/badge/tests-243%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-255%20passing-brightgreen)
 
 </div>
 
@@ -150,8 +150,8 @@ server/
 ## Testing / 测试
 
 ```bash
-flutter test test/unit/   # Flutter 单元测试 243 项
-cd server && npm test     # 服务端双端信令集成测试（内存 Redis，无需外部依赖）
+flutter test               # Flutter 单元 + Widget 测试 255 项
+cd server && npm test     # 服务端 26 项（信令/短信/PG/限流/HTTP）
 ```
 
 ## Release Checklist / 发布清单

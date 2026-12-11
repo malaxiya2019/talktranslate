@@ -41,7 +41,7 @@ jobs:
         run: flutter analyze
 
       - name: Test
-        run: flutter test test/unit/ --no-pub
+        run: flutter test --no-pub
 
   # ── 服务端信令测试 ──
   server-test:

@@ -256,6 +256,9 @@ class CallService {
     OverlayService().show();
   }
 
+  /// 立即停止目前朗讀（語音打斷 / UI 按鈕）。
+  Future<void> interruptSpeaking() => pipeline.interruptSpeaking();
+
   // ── WebRTC ──
 
   Future<MediaStream> getLocalStream() async {
@@ -610,6 +613,7 @@ class CallService {
 
   void _cleanupMedia() {
     pipeline.stop();
+    unawaited(pipeline.interruptSpeaking());
     _pc?.close();
     _pc = null;
     _localStream?.getTracks().forEach((t) => t.stop());

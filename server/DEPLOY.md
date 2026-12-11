@@ -194,6 +194,23 @@ curl -H "Authorization: Bearer <token>" http://<host>:3459/api/turn-credentials
 
 客户端登录后自动拉取；拉取失败或服务端未配置 TURN 时回落 STUN，不阻断通话。
 
+## 可观测性与限流
+
+服務端日誌為 **每行一個 JSON**，便於 Loki / ELK / CloudWatch 收集。
+
+| 變量 | 說明 |
+|------|------|
+| `LOG_LEVEL` | `debug` / `info` / `warn` / `error`，默認 `info` |
+
+- 每個 HTTP 回應都帶 `X-Request-Id`（客戶端可自帶同名標頭覆蓋），日誌含 method、path、status、耗時、IP，手機號只保留前 3 後 2 位。
+- WebSocket 連線有獨立的 `connectionId`，記錄連接、認證、註冊、斷開與消息處理失敗。
+- 內建限流（單實例記憶體計數）：
+  - 全部 `/api/*`：每 IP **300 次/分鐘**
+  - 認證端點（register/login/sms/forgot-password/reset-password）：每 IP **60 次/分鐘**
+  - 每條 WebSocket 連線：**120 條消息/10 秒**
+- 超限回 `429`，附 `Retry-After`、`RateLimit-Limit`、`RateLimit-Remaining`、`RateLimit-Reset` 標頭。
+- 多實例部署時各節點獨立計數；若需要全局限流，可把 `rate_limit.js` 的儲存換成 Redis INCR。
+
 ## Nginx 反代 + WSS
 
 仓库提供两份配置：

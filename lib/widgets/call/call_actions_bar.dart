@@ -44,7 +44,7 @@ class _CallActionButton extends StatelessWidget {
 }
 
 /// 通话控制按钮类型
-enum ActionType { mute, speaker, hangup, minimize, answer, reject }
+enum ActionType { mute, speaker, interrupt, hangup, minimize, answer, reject }
 
 /// 通话底部操作栏
 ///
@@ -108,6 +108,12 @@ class CallActionsBar extends StatelessWidget {
       color: speakerOn ? Colors.blue : Colors.white38,
       label: '扬声器',
       onTap: () => onAction?.call(ActionType.speaker),
+    ),
+    _CallActionButton(
+      icon: Icons.volume_off,
+      color: Colors.orangeAccent,
+      label: '停止朗读',
+      onTap: () => onAction?.call(ActionType.interrupt),
     ),
   ];
 

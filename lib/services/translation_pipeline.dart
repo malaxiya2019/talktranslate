@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
-import 'package:flutter_tts/flutter_tts.dart';
 import '../models/language.dart';
 import 'translation_service.dart';
 import 'engine_config_service.dart';
+import 'tts_engine.dart';
 
 /// 翻译结果
 class TranslationResult {
@@ -30,7 +30,7 @@ class TranslationResult {
 /// 输出：Stream<TranslationResult>
 class TranslationPipeline {
   final TranslationService _translator;
-  final FlutterTts _tts;
+  final TtsEngine _tts;
 
   stt.SpeechToText? _speech;
   bool _running = false;
@@ -39,15 +39,25 @@ class TranslationPipeline {
   String _peerLang = 'en-US';
   bool _ttsEnabled = true;
 
+  /// 是否允許語音打斷目前朗讀。
+  bool bargeInEnabled = true;
+
+  String? _pendingSpeech;
+  String? _pendingSpeechLang;
+  bool _speakLoopRunning = false;
+
+  /// 最近一次朗讀的內容，用於粗略偵測 TTS 回聲被 STT 再次收音。
+  String _lastSpoken = '';
+
   /// 本端语音识别结果回调 (text, translated)
   void Function(String text, String translated)? onMySpeech;
 
   final _resultCtl = StreamController<TranslationResult>.broadcast();
   Stream<TranslationResult> get onResult => _resultCtl.stream;
 
-  TranslationPipeline({EngineConfigService? config})
+  TranslationPipeline({EngineConfigService? config, TtsEngine? tts})
     : _translator = TranslationService(config: config),
-      _tts = FlutterTts() {
+      _tts = tts ?? FlutterTtsEngine() {
     _initTts();
   }
 
@@ -92,13 +102,69 @@ class TranslationPipeline {
     );
   }
 
+  /// 朗讀一段譯文。
+  ///
+  /// 若目前正在朗讀，只保留「最新一段」待播，避免字幕快速到達時
+  /// 在 TTS 內部無限排隊、越播越落後。
   Future<void> speak(String text, {String? lang}) async {
     if (!_ttsEnabled || text.isEmpty) return;
+
+    if (_speakLoopRunning) {
+      _pendingSpeech = text;
+      _pendingSpeechLang = lang;
+      return;
+    }
+
+    _speakLoopRunning = true;
     try {
-      await _tts.setLanguage(LanguageUtil.ttsLocale(lang ?? _myLang));
-      await _tts.speak(text);
+      var currentText = text;
+      var currentLang = lang;
+      while (currentText.isNotEmpty) {
+        _lastSpoken = currentText;
+        try {
+          await _tts.configure(
+            language: LanguageUtil.ttsLocale(currentLang ?? _myLang),
+          );
+          await _tts.speak(currentText);
+        } catch (_) {}
+
+        currentText = _pendingSpeech ?? '';
+        currentLang = _pendingSpeechLang;
+        _pendingSpeech = null;
+        _pendingSpeechLang = null;
+      }
+    } finally {
+      _speakLoopRunning = false;
+    }
+  }
+
+  /// 立即停止朗讀並清空待播隊列。
+  Future<void> interruptSpeaking() async {
+    _pendingSpeech = null;
+    _pendingSpeechLang = null;
+    try {
+      await _tts.stop();
     } catch (_) {}
   }
+
+  bool get isSpeaking => _tts.isSpeaking;
+
+  /// 粗判 STT 是否把剛播放的 TTS 聲音又收了回來。
+  /// 只做保守比對，避免把使用者重複同一句話誤判成回聲。
+  bool _looksLikeEcho(String text) {
+    final a = _normalize(text);
+    final b = _normalize(_lastSpoken);
+    if (a.isEmpty || b.isEmpty) return false;
+    if (b.contains(a) || a.contains(b)) return true;
+    if (a.length < 4) return false;
+    final bChars = b.split('').toSet();
+    final common = a.split('').where(bChars.contains).length;
+    return common / a.length >= 0.85;
+  }
+
+  String _normalize(String s) => s
+      .toLowerCase()
+      .replaceAll(RegExp(r'[\s.,!?;:，。！？；：、]'), '');
 
   // ── 本端语音识别（我说的 → 翻译给对面）──
 
@@ -118,8 +184,17 @@ class TranslationPipeline {
       try {
         await _speech!.listen(
           onResult: (r) {
-            if (r.finalResult && r.recognizedWords.isNotEmpty) {
-              _onSpeechResult(r.recognizedWords);
+            final words = r.recognizedWords.trim();
+            if (words.isEmpty) return;
+            if (!r.finalResult) return;
+
+            // 使用者開始新一句：先打斷上一段朗讀。
+            if (bargeInEnabled && (_speakLoopRunning || _tts.isSpeaking)) {
+              unawaited(interruptSpeaking());
+            }
+            // 忽略 TTS 被麥克風收回去的內容，避免自我翻譯循環。
+            if (!_looksLikeEcho(words)) {
+              _onSpeechResult(words);
             }
           },
           listenOptions: stt.SpeechListenOptions(
@@ -183,14 +258,14 @@ class TranslationPipeline {
 
   void dispose() {
     stop();
+    unawaited(interruptSpeaking());
+    unawaited(_tts.dispose());
     _resultCtl.close();
   }
 
   Future<void> _initTts() async {
     try {
-      await _tts.setLanguage('en-US');
-      await _tts.setSpeechRate(0.5);
-      await _tts.setVolume(1.0);
+      await _tts.configure(language: 'en-US', rate: 0.5, volume: 1.0);
     } catch (_) {}
   }
 }

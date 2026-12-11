@@ -7,6 +7,7 @@ import { createClient } from "redis";
 import { createTalkTranslateServer } from "./app.js";
 import { createPoolFromEnv, migrate } from "./db.js";
 import { createSmsProvider } from "./sms.js";
+import { errorFields, log } from "./logger.js";
 
 const PORT = process.env.PORT || 3459;
 const INSTANCE_ID = process.env.INSTANCE_ID || `node_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -14,7 +15,7 @@ const DEFAULT_JWT_SECRET = "talktranslate_dev_secret_2026";
 const JWT_SECRET = process.env.JWT_SECRET || DEFAULT_JWT_SECRET;
 
 if (process.env.NODE_ENV === "production" && JWT_SECRET === DEFAULT_JWT_SECRET) {
-  console.error("✖ 生产环境禁止使用默认 JWT_SECRET，请设置环境变量 JWT_SECRET");
+  log.error("startup_rejected", { reason: "default_jwt_secret" });
   process.exit(1);
 }
 
@@ -24,7 +25,9 @@ const EXPOSE_RESET_CODE = process.env.EXPOSE_RESET_CODE === "true";
 // ── 短信服务 ──
 const smsProvider = createSmsProvider();
 if (process.env.NODE_ENV === "production" && smsProvider.name === "console") {
-  console.error("✖ 生产环境必须配置 SMS_WEBHOOK_URL（短信网关），禁止使用 console provider");
+  log.error("startup_rejected", {
+    reason: "console_sms_provider_in_production",
+  });
   process.exit(1);
 }
 // 仅非生产环境允许把验证码回传给客户端，方便本地联调
@@ -46,14 +49,14 @@ if (process.env.PG_HOST) {
   try {
     pool = createPoolFromEnv();
     await migrate(pool);
-    console.log("  🗄️  PostgreSQL 已连接并完成迁移");
+    log.info("postgres_ready");
   } catch (e) {
-    console.error("  ✖ PostgreSQL 初始化失败:", e.message);
+    log.error("postgres_init_failed", errorFields(e));
     if (process.env.NODE_ENV === "production") process.exit(1);
     pool = null;
   }
 } else {
-  console.warn("  ⚠️  未设置 PG_HOST，用户数据回退 Redis（重启会丢失）");
+  log.warn("postgres_disabled", { fallback: "redis" });
 }
 
 const TURN_SECRET = process.env.TURN_SECRET || "";
@@ -61,7 +64,7 @@ const TURN_URLS = process.env.TURN_URLS || "";
 const TURN_TTL = Number(process.env.TURN_TTL || 3600);
 
 if (!TURN_SECRET || !TURN_URLS) {
-  console.warn("  ⚠️  未配置 TURN_SECRET / TURN_URLS，仅下发 STUN（跨 NAT 可能不通）");
+  log.warn("turn_not_configured", { fallback: "stun_only" });
 }
 
 const { server } = createTalkTranslateServer({
@@ -79,17 +82,14 @@ const { server } = createTalkTranslateServer({
 });
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`\n  🗣️  TalkTranslate 信令服务器 (轻量版)`);
-  console.log(`  🌐  http://0.0.0.0:${PORT}`);
-  console.log(`  🆔  ${INSTANCE_ID}`);
-  console.log(`  🔑  JWT_SECRET: ${JWT_SECRET.slice(0, 8)}...`);
-  console.log(`  📡  Redis: ${redisUrl}`);
-  if (EXPOSE_RESET_CODE) {
-    console.log(`  ⚠️  EXPOSE_RESET_CODE=true（仅限本地开发）`);
-  }
-  console.log(`  📱  短信服务: ${smsProvider.name}`);
-  if (SMS_EXPOSE_CODE) {
-    console.log(`  ⚠️  SMS_EXPOSE_CODE=true（仅限本地开发）`);
-  }
-  console.log(`  \n  ${new Date().toISOString()}\n`);
+  log.info("server_started", {
+    port: Number(PORT),
+    instanceId: INSTANCE_ID,
+    jwtSecretConfigured: Boolean(process.env.JWT_SECRET),
+    // 遮掉 Redis URL 中可能存在的帳號密碼。
+    redis: redisUrl.replace(/\/\/[^@/]*@/, "//***@"),
+    smsProvider: smsProvider.name,
+    exposeResetCode: EXPOSE_RESET_CODE,
+    smsExposeCode: SMS_EXPOSE_CODE,
+  });
 });

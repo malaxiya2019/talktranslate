@@ -82,6 +82,9 @@ class _CallScreenState extends State<CallScreen>
       case ActionType.speaker:
         setState(() => _speaker = !_speaker);
         break;
+      case ActionType.interrupt:
+        cp.interruptSpeaking();
+        break;
       case ActionType.hangup:
         _animateExit().then((_) {
           cp.hangup();

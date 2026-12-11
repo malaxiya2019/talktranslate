@@ -53,6 +53,9 @@ class CallProvider extends ChangeNotifier {
   Future<void> hangup() => callService.hangup();
   void enterBackgroundMode() => callService.enterBackgroundMode();
 
+  /// 立即停止目前朗讀（打斷）。
+  Future<void> interruptSpeaking() => callService.interruptSpeaking();
+
   /// 注入 API Key 到翻译管道
   Future<void> setPipelineApiKey(String key) {
     return callService.pipeline.setApiKey(key);

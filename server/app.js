@@ -12,6 +12,8 @@ import jwt from "jsonwebtoken";
 import { createServer } from "http";
 import { createHash, createHmac, randomInt } from "crypto";
 import { createDataStore } from "./data_store.js";
+import { createLogger, errorFields, maskPhone } from "./logger.js";
+import { createRateLimiter } from "./rate_limit.js";
 
 /**
  * @param {object} options
@@ -43,6 +45,9 @@ export function createTalkTranslateServer({
   turnUrls = [],
   turnTtlSeconds = 3600,
   stunUrls = ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"],
+  apiRateLimit = 300,
+  authRateLimit = 60,
+  rateLimitWindowMs = 60000,
 } = {}) {
   const normalizeUrls = (value) =>
     (Array.isArray(value) ? value : String(value ?? "").split(","))
@@ -54,6 +59,45 @@ export function createTalkTranslateServer({
   const data = createDataStore({ pool, redis });
   if (!redis) throw new Error("createTalkTranslateServer: redis 客户端必填");
   if (!jwtSecret) throw new Error("createTalkTranslateServer: jwtSecret 必填");
+
+  const log = createLogger({ instance: instanceId });
+  const API_LIMIT = Math.max(1, Number(apiRateLimit) || 300);
+  const AUTH_LIMIT = Math.max(1, Number(authRateLimit) || 60);
+  const RATE_WINDOW = Math.max(1000, Number(rateLimitWindowMs) || 60_000);
+  const apiLimiter = createRateLimiter({
+    limit: API_LIMIT,
+    windowMs: RATE_WINDOW,
+  });
+  const authLimiter = createRateLimiter({
+    limit: AUTH_LIMIT,
+    windowMs: RATE_WINDOW,
+  });
+  const clientIp = (req) =>
+    req.ip || req.socket?.remoteAddress || "unknown";
+  const authPaths = [
+    "/api/register",
+    "/api/login",
+    "/api/sms/",
+    "/api/forgot-password",
+    "/api/reset-password",
+  ];
+  const enforceLimit = (limiter, limit, req, res, next) => {
+    const result = limiter.consume(clientIp(req));
+    res.setHeader("RateLimit-Limit", String(limit));
+    res.setHeader("RateLimit-Remaining", String(result.remaining));
+    res.setHeader(
+      "RateLimit-Reset",
+      String(Math.max(0, Math.ceil((result.resetAt - Date.now()) / 1000))),
+    );
+    if (!result.allowed) {
+      res.setHeader("Retry-After", String(result.retryAfterSec));
+      log.warn("http_rate_limited", { ip: clientIp(req), path: req.path });
+      return res
+        .status(429)
+        .json({ ok: false, message: "请求过于频繁，请稍后再试" });
+    }
+    next();
+  };
 
   const KEY = {
     online: "tt:online",
@@ -94,12 +138,44 @@ export function createTalkTranslateServer({
 
   // ── Express API ──
   const app = express();
+  app.set("trust proxy", true);
+  app.use((req, res, next) => {
+    const requestId = String(req.headers["x-request-id"] || uuid()).slice(0, 64);
+    req.id = requestId;
+    req.log = createLogger({ instance: instanceId, requestId });
+    res.setHeader("X-Request-Id", requestId);
+
+    const started = process.hrtime.bigint();
+    res.on("finish", () => {
+      const durationMs = Number(process.hrtime.bigint() - started) / 1e6;
+      req.log.info("http_request", {
+        method: req.method,
+        path: req.originalUrl,
+        status: res.statusCode,
+        durationMs: Math.round(durationMs * 10) / 10,
+        ip: clientIp(req),
+        userId: req.user?.phone ? maskPhone(req.user.phone) : undefined,
+      });
+    });
+    next();
+  });
   app.use(express.json());
   app.use((req, res, next) => {
     res.header("Access-Control-Allow-Origin", "*");
     res.header("Access-Control-Allow-Headers", "Content-Type, Authorization");
     res.header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     if (req.method === "OPTIONS") return res.sendStatus(200);
+    next();
+  });
+
+  // 全部 API：每 IP 300 次/分鐘；認證類端點額外收緊到 60 次/分鐘。
+  app.use("/api", (req, res, next) =>
+    enforceLimit(apiLimiter, API_LIMIT, req, res, next),
+  );
+  app.use((req, res, next) => {
+    if (authPaths.some((path) => req.path.startsWith(path))) {
+      return enforceLimit(authLimiter, AUTH_LIMIT, req, res, next);
+    }
     next();
   });
 
@@ -124,10 +200,10 @@ export function createTalkTranslateServer({
 
       data.audit(phone, "register").catch(() => {});
       const token = generateToken({ id, username, phone });
-      console.log(`  📝 注册: ${username} (${phone})`);
+      log.info("user_registered", { phone: maskPhone(phone) });
       res.json({ ok: true, token, user: { id, username, phone } });
     } catch (e) {
-      console.error("注册错误:", e.message);
+      log.error("register_failed", errorFields(e));
       res.json({ ok: false, message: "注册失败" });
     }
   });
@@ -146,10 +222,10 @@ export function createTalkTranslateServer({
 
       data.audit(phone, "login").catch(() => {});
       const token = generateToken({ id: user.id, username: user.username, phone: user.phone });
-      console.log(`  🔑 登录: ${user.username} (${phone})`);
+      log.info("user_login", { phone: maskPhone(phone) });
       res.json({ ok: true, token, user: { id: user.id, username: user.username, phone: user.phone } });
     } catch (e) {
-      console.error("登录错误:", e.message);
+      log.error("login_failed", errorFields(e));
       res.json({ ok: false, message: "登录失败" });
     }
   });
@@ -185,7 +261,11 @@ export function createTalkTranslateServer({
         if (smsProvider) {
           await smsProvider.sendCode(phone, code, purpose);
         } else {
-          console.log(`  📱 SMS(${purpose}) ${phone} → ${code}`);
+          log.info("sms_code_issued", {
+            purpose,
+            phone: maskPhone(phone),
+            code,
+          });
         }
         data.audit(phone, "sms_send", purpose).catch(() => {});
       }
@@ -194,7 +274,7 @@ export function createTalkTranslateServer({
       if (smsExposeCode && code) payload.devCode = code;
       res.json(payload);
     } catch (e) {
-      console.error("短信发送错误:", e.message);
+      log.error("sms_send_failed", errorFields(e));
       res.status(500).json({ ok: false, message: "验证码发送失败" });
     }
   });
@@ -242,7 +322,7 @@ export function createTalkTranslateServer({
         user: { id: user.id, username: user.username, phone: user.phone },
       });
     } catch (e) {
-      console.error("验证码校验错误:", e.message);
+      log.error("sms_verify_failed", errorFields(e));
       res.status(500).json({ ok: false, message: "验证码校验失败" });
     }
   });
@@ -271,13 +351,16 @@ export function createTalkTranslateServer({
       if (smsProvider) {
         await smsProvider.sendCode(phone, code, "reset");
       } else if (exposeResetCode) {
-        console.log(`  🔐 密码重置码: ${phone} → ${code}`);
+        log.info("password_reset_code_issued", {
+          phone: maskPhone(phone),
+          code,
+        });
       }
       const payload = { ok: true, message: "重置码已发送" };
       if (exposeResetCode) payload.code = code;
       res.json(payload);
     } catch (e) {
-      console.error("忘记密码错误:", e.message);
+      log.error("forgot_password_failed", errorFields(e));
       res.json({ ok: false, message: "操作失败" });
     }
   });
@@ -303,10 +386,10 @@ export function createTalkTranslateServer({
 
       data.audit(phone, "password_reset").catch(() => {});
       const token = generateToken({ id: user.id, username: user.username, phone: user.phone });
-      console.log(`  🔑 密码已重置: ${phone}`);
+      log.info("password_reset", { phone: maskPhone(phone) });
       res.json({ ok: true, message: "密码已重置", token });
     } catch (e) {
-      console.error("重置密码错误:", e.message);
+      log.error("reset_password_failed", errorFields(e));
       res.json({ ok: false, message: "操作失败" });
     }
   });
@@ -381,7 +464,7 @@ export function createTalkTranslateServer({
       await persist("ice_metrics", data.insertIceMetrics(sample));
       res.json({ ok: true });
     } catch (e) {
-      console.error("ICE 指标上报错误:", e.message);
+      log.error("ice_metrics_failed", errorFields(e));
       res.status(500).json({ ok: false, message: "上报失败" });
     }
   });
@@ -424,7 +507,7 @@ export function createTalkTranslateServer({
         recent,
       });
     } catch (e) {
-      console.error("ICE 聚合查询错误:", e.message);
+      log.error("ice_summary_failed", errorFields(e));
       res.status(500).json({ ok: false, message: "查询失败" });
     }
   });
@@ -458,7 +541,7 @@ export function createTalkTranslateServer({
     try {
       await promise;
     } catch (e) {
-      console.warn(`  持久化失败(${label}):`, e.message);
+      log.warn("persistence_failed", { label, ...errorFields(e) });
     }
   };
 
@@ -497,11 +580,28 @@ export function createTalkTranslateServer({
   }
 
   wss.on("connection", (ws) => {
+    const connectionId = uuid().slice(0, 8);
     let authed = false;
     let phone = null;
     let userInfo = null;
+    let msgWindowStart = Date.now();
+    let msgCount = 0;
+
+    log.info("ws_connected", { connectionId });
 
     ws.on("message", async (raw) => {
+      // 每條連線 10 秒內最多 120 條消息，避免單連線刷爆信令。
+      const now = Date.now();
+      if (now - msgWindowStart > 10_000) {
+        msgWindowStart = now;
+        msgCount = 0;
+      }
+      if (++msgCount > 120) {
+        log.warn("ws_rate_limited", { connectionId });
+        send(ws, { type: "error", message: "消息过于频繁" });
+        return;
+      }
+
       let msg;
       try {
         msg = JSON.parse(raw.toString());
@@ -517,9 +617,14 @@ export function createTalkTranslateServer({
             const decoded = jwt.verify(msg.token, jwtSecret);
             authed = true;
             userInfo = decoded;
+            log.info("ws_authed", {
+              connectionId,
+              phone: maskPhone(decoded.phone),
+            });
             send(ws, { type: "auth_ok", user: decoded });
           } catch (e) {
             authed = false;
+            log.warn("ws_auth_failed", { connectionId });
             send(ws, { type: "auth_error", message: "token 无效" });
           }
           return;
@@ -561,6 +666,10 @@ export function createTalkTranslateServer({
             JSON.stringify({ type: "online", phone, instance: instanceId }),
           );
 
+          log.info("ws_registered", {
+            connectionId,
+            phone: maskPhone(phone),
+          });
           send(ws, { type: "registered", phone, instance: instanceId });
           await _broadcastOnline();
           return;
@@ -688,11 +797,17 @@ export function createTalkTranslateServer({
             send(ws, { type: "error", message: `未知消息类型: ${msg.type}` });
         }
       } catch (e) {
+        log.warn("ws_message_failed", {
+          connectionId,
+          type: msg?.type,
+          ...errorFields(e),
+        });
         send(ws, { type: "error", message: `消息处理失败: ${e.message}` });
       }
     });
 
     ws.on("close", async () => {
+      log.info("ws_closed", { connectionId, phone: maskPhone(phone) });
       if (!phone) return;
       // 只有当前映射仍是这条连接时才清理，避免踢旧连接时误删新连接
       if (clients.get(phone)?.ws === ws) {
