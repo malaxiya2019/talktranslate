@@ -13,68 +13,82 @@ enum TranslationEngine {
   baidu,
 }
 
+/// 键值存储抽象 — 生产环境用加密存储，测试环境可注入内存实现
+abstract class EngineConfigStore {
+  Future<String?> read(String key);
+  Future<void> write(String key, String value);
+  Future<void> delete(String key);
+}
+
+/// 生产实现：FlutterSecureStorage 硬件级加密存储
+class SecureEngineConfigStore implements EngineConfigStore {
+  const SecureEngineConfigStore();
+
+  static const _storage = FlutterSecureStorage();
+
+  @override
+  Future<String?> read(String key) async {
+    try {
+      return await _storage.read(key: key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> write(String key, String value) async {
+    try {
+      await _storage.write(key: key, value: value);
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    try {
+      await _storage.delete(key: key);
+    } catch (_) {}
+  }
+}
+
 /// 翻译引擎配置服务 — 加密存储 + 连接测试
 ///
 /// API Key 通过 FlutterSecureStorage 硬件级加密存储，
 /// 不写入 SharedPreferences。
 class EngineConfigService {
-  final _secureStorage = const FlutterSecureStorage();
-
   static final EngineConfigService _instance = EngineConfigService._();
   factory EngineConfigService() => _instance;
-  EngineConfigService._();
+
+  final EngineConfigStore _store;
+
+  EngineConfigService._() : _store = const SecureEngineConfigStore();
+
+  /// 测试用：注入自定义存储实现
+  EngineConfigService.withStore(this._store);
 
   // ── Key 管理 ──
 
-  Future<void> saveApiKey(TranslationEngine engine, String key) async {
-    try {
-      await _secureStorage.write(key: 'API_KEY_${engine.name}', value: key);
-    } catch (_) {}
-  }
+  Future<void> saveApiKey(TranslationEngine engine, String key) =>
+      _store.write('API_KEY_${engine.name}', key);
 
-  Future<String?> getApiKey(TranslationEngine engine) async {
-    try {
-      return await _secureStorage.read(key: 'API_KEY_${engine.name}');
-    } catch (_) {
-      return null;
-    }
-  }
+  Future<String?> getApiKey(TranslationEngine engine) =>
+      _store.read('API_KEY_${engine.name}');
 
-  Future<void> deleteApiKey(TranslationEngine engine) async {
-    try {
-      await _secureStorage.delete(key: 'API_KEY_${engine.name}');
-    } catch (_) {}
-  }
+  Future<void> deleteApiKey(TranslationEngine engine) =>
+      _store.delete('API_KEY_${engine.name}');
 
-  Future<void> saveBaseUrl(TranslationEngine engine, String url) async {
-    try {
-      await _secureStorage.write(key: 'BASE_URL_${engine.name}', value: url);
-    } catch (_) {}
-  }
+  Future<void> saveBaseUrl(TranslationEngine engine, String url) =>
+      _store.write('BASE_URL_${engine.name}', url);
 
-  Future<String?> getBaseUrl(TranslationEngine engine) async {
-    try {
-      return await _secureStorage.read(key: 'BASE_URL_${engine.name}');
-    } catch (_) {
-      return null;
-    }
-  }
+  Future<String?> getBaseUrl(TranslationEngine engine) =>
+      _store.read('BASE_URL_${engine.name}');
 
   // ── 模型名管理 ──
 
-  Future<void> saveModelName(TranslationEngine engine, String model) async {
-    try {
-      await _secureStorage.write(key: 'MODEL_${engine.name}', value: model);
-    } catch (_) {}
-  }
+  Future<void> saveModelName(TranslationEngine engine, String model) =>
+      _store.write('MODEL_${engine.name}', model);
 
-  Future<String?> getModelName(TranslationEngine engine) async {
-    try {
-      return await _secureStorage.read(key: 'MODEL_${engine.name}');
-    } catch (_) {
-      return null;
-    }
-  }
+  Future<String?> getModelName(TranslationEngine engine) =>
+      _store.read('MODEL_${engine.name}');
 
   /// 默认模型名（当用户未自定义时使用）
   String defaultModelName(TranslationEngine engine) {

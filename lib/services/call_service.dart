@@ -3,6 +3,7 @@ import 'dart:core';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../models/call.dart';
 import 'signaling_service.dart';
+import 'ice_server_service.dart';
 import 'overlay_service.dart';
 import 'call_state_machine.dart';
 import 'translation_pipeline.dart';
@@ -58,23 +59,47 @@ class CallService {
   String get mySpeech => _mySpeech;
   String get mySpeechTranslated => _mySpeechTranslated;
 
-  static const Map<String, dynamic> rtcConfig = {
-    'iceServers': [
-      {'urls': 'stun:stun.l.google.com:19302'},
-      {'urls': 'stun:stun1.l.google.com:19302'},
-    ],
+  /// ICE 配置动态取自 IceServerService：
+  /// 登录后包含服务端签发的短期 TURN 凭证，未配置时回落 STUN。
+  Map<String, dynamic> get rtcConfig => {
+    'iceServers': IceServerService().iceServers,
     'iceTransportPolicy': 'all',
     'sdpSemantics': 'unified-plan',
   };
 
-  CallService(this._signal) {
-    _signal.events.listen((msg) async {
+  // ── ICE 观测 ──
+  int _hostCandidates = 0;
+  int _srflxCandidates = 0;
+  int _relayCandidates = 0;
+  bool _relayUsed = false;
+  bool _everConnected = false;
+  bool _summarySent = false;
+
+  /// 本端候选类型统计 + 实际是否走中继（用于排查 NAT/防火墙问题）
+  Map<String, dynamic> get iceStats => {
+    'host': _hostCandidates,
+    'srflx': _srflxCandidates,
+    'relay': _relayCandidates,
+    'relayUsed': _relayUsed,
+    'turnConfigured': IceServerService().hasTurn,
+  };
+
+  /// 信令事件串行队列 — 保证 offer 处理完再处理后续 ICE，
+  /// 避免异步回调并发导致 setRemoteDescription 前 addCandidate。
+  Future<void> _signalChain = Future<void>.value();
+
+  void _onSignalQueued(Map<String, dynamic> msg) {
+    _signalChain = _signalChain.then((_) async {
       try {
         await _onSignal(msg);
       } catch (e) {
         _emitToast('信号异常');
       }
     });
+  }
+
+  CallService(this._signal) {
+    _signal.events.listen(_onSignalQueued);
     _stateMachine.onTimeout = _onTimeout;
     _stateMachine.onStateChange.listen(_onStateChange);
     pipeline.onMySpeech = _onMySpeech;
@@ -87,6 +112,14 @@ class CallService {
   // ── 状态机回调 ──
 
   void _onTimeout(CallState target, String message) {
+    // 通知服务端清理呼叫：未接听 → 拒接；连接超时 → 挂断
+    if (_callId.isNotEmpty) {
+      if (message == '未接听') {
+        _signal.reject(_callId);
+      } else if (message == '连接超时') {
+        _signal.hangup(_callId);
+      }
+    }
     _emitToast(message);
   }
 
@@ -97,6 +130,7 @@ class CallService {
     switch (newState) {
       case CallState.idle:
       case CallState.failed:
+        _emitIceSummary(newState);
         _emitCallRecord();
         _cancelAllTimers();
         _cleanupMedia();
@@ -107,6 +141,7 @@ class CallService {
         break;
       case CallState.inCall:
         _callStartTime = DateTime.now();
+        unawaited(pipeline.start());
         _fgTimer?.cancel();
         _fgTimer = Timer.periodic(const Duration(seconds: 1), (_) {
           final dur = DateTime.now().difference(_callStartTime!);
@@ -194,7 +229,9 @@ class CallService {
     try {
       final offer = await _pc!.createOffer({'offerToReceiveAudio': true});
       await _pc!.setLocalDescription(offer);
-      _signal.sendOffer(_callId, offer.sdp ?? '');
+      if (_peerPhone != null) {
+        _signal.sendOffer(_callId, offer.sdp ?? '', _peerPhone!);
+      }
     } catch (e) {
       _emitToast('ICE 重启失败');
     }
@@ -231,20 +268,38 @@ class CallService {
   }
 
   Future<RTCPeerConnection> createPC() async {
+    _hostCandidates = 0;
+    _srflxCandidates = 0;
+    _relayCandidates = 0;
+    _relayUsed = false;
+
     _pc = await createPeerConnection(rtcConfig);
     (await getLocalStream()).getTracks().forEach(
       (t) => _pc?.addTrack(t, _localStream!),
     );
 
     _pc!.onIceCandidate = (c) {
-      if (_callId.isNotEmpty)
+      final raw = c.candidate ?? '';
+      if (raw.contains(' typ host')) {
+        _hostCandidates++;
+      } else if (raw.contains(' typ srflx')) {
+        _srflxCandidates++;
+      } else if (raw.contains(' typ relay')) {
+        _relayCandidates++;
+      }
+      if (_callId.isNotEmpty) {
         _signal.sendIce(_callId, c.toMap(), _peerPhone ?? '');
+      }
     };
     _pc!.onTrack = (e) {
       _remoteStream = e.streams[0];
-      _events.add({'type': 'remoteStream'});
+      _events.add({'type': 'remote_stream'});
     };
     _pc!.onConnectionState = (s) {
+      if (s == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        _everConnected = true;
+        unawaited(_detectRelayUsage());
+      }
       if (s == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected &&
           _stateMachine.state == CallState.inCall) {
         _stateMachine.transition(CallState.reconnecting);
@@ -253,11 +308,45 @@ class CallService {
     return _pc!;
   }
 
+  /// 读取选中候选对，判断媒体是否实际走 TURN 中继
+  Future<void> _detectRelayUsage() async {
+    final pc = _pc;
+    if (pc == null) return;
+    try {
+      final reports = await pc.getStats();
+      StatsReport? selected;
+      for (final report in reports) {
+        if (report.type == 'candidate-pair' &&
+            report.values['state'] == 'succeeded' &&
+            (report.values['nominated'] == true ||
+                report.values['selected'] == true)) {
+          selected = report;
+          break;
+        }
+      }
+      if (selected == null) return;
+
+      final localId = selected.values['localCandidateId'];
+      if (localId == null) return;
+      for (final report in reports) {
+        if (report.id == localId) {
+          _relayUsed = report.values['candidateType'] == 'relay';
+          break;
+        }
+      }
+      _events.add({'type': 'ice_stats', ...iceStats});
+    } catch (_) {
+      // getStats 在部分 ROM 上可能不可用，不影响通话
+    }
+  }
+
   // ── 呼叫生命周期 ──
 
   Future<void> call(String phone) async {
     if (_stateMachine.state != CallState.idle) return;
     _peerPhone = phone;
+    _summarySent = false;
+    _everConnected = false;
     _stateMachine.transition(CallState.connecting);
     try {
       await getLocalStream();
@@ -272,6 +361,8 @@ class CallService {
   void incoming(String callId, String from) {
     _callId = callId;
     _peerPhone = from;
+    _summarySent = false;
+    _everConnected = false;
     _stateMachine.transition(CallState.ringing);
   }
 
@@ -286,8 +377,7 @@ class CallService {
         'offerToReceiveVideo': false,
       });
       await _pc!.setLocalDescription(offer);
-      _signal.sendOffer(_callId, offer.sdp ?? '');
-      pipeline.start();
+      _signal.sendOffer(_callId, offer.sdp ?? '', _peerPhone ?? '');
     } catch (e) {
       _emitToast('接听失败');
       _stateMachine.transition(CallState.failed);
@@ -311,40 +401,46 @@ class CallService {
 
   Future<void> _onSignal(Map<String, dynamic> msg) async {
     switch (msg['type']) {
+      case 'calling':
       case 'ringing':
+        // 服务端在呼叫建立时返回 calling；收下 callId 供后续挂断/协商使用
         _callId = msg['callId'] as String;
         _events.add({'type': 'status', 'state': _stateMachine.state.name});
         break;
 
       case 'accepted':
+        // 被叫已接听。SDP Offer 由被叫随后发送，主叫在此只等待，
+        // 不再自行创建 Offer，避免双方同时 Offer（glare）。
         _callId = msg['callId'] as String;
-        if (_stateMachine.state == CallState.connecting) {
-          _stateMachine.transition(CallState.inCall);
-        }
-        if (_pc != null) {
-          final offer = await _pc!.createOffer({
-            'offerToReceiveAudio': true,
-            'offerToReceiveVideo': false,
-          });
-          await _pc!.setLocalDescription(offer);
-          _signal.sendOffer(_callId, offer.sdp ?? '');
-        }
+        if (msg['from'] is String) _peerPhone = msg['from'] as String;
+        _events.add({'type': 'status', 'state': _stateMachine.state.name});
         break;
 
       case 'rejected':
         _emitToast('对方已拒接');
-        _stateMachine.transition(CallState.idle);
+        _stateMachine.reset();
+        break;
+
+      case 'call_failed':
+        final reason = msg['reason'];
+        _emitToast(reason == 'offline' ? '对方不在线' : '呼叫失败');
+        _stateMachine.reset();
         break;
 
       case 'offer':
         if (msg['sdp'] == null) break;
-        await _pc?.setRemoteDescription(
+        if (msg['from'] is String) _peerPhone = msg['from'] as String;
+        if (_pc == null) {
+          _emitToast('通话未就绪');
+          break;
+        }
+        await _pc!.setRemoteDescription(
           RTCSessionDescription(msg['sdp'] as String, 'offer'),
         );
-        if (_pc != null) {
-          final answer = await _pc!.createAnswer();
-          await _pc!.setLocalDescription(answer);
-          _signal.sendAnswer(_callId, answer.sdp ?? '');
+        final answer = await _pc!.createAnswer();
+        await _pc!.setLocalDescription(answer);
+        if (_peerPhone != null) {
+          _signal.sendAnswer(_callId, answer.sdp ?? '', _peerPhone!);
         }
         if (_stateMachine.state != CallState.inCall) {
           _stateMachine.transition(CallState.inCall);
@@ -352,9 +448,13 @@ class CallService {
         break;
 
       case 'answer':
+        if (msg['sdp'] == null) break;
         await _pc?.setRemoteDescription(
           RTCSessionDescription(msg['sdp'] as String, 'answer'),
         );
+        if (_stateMachine.state == CallState.connecting) {
+          _stateMachine.transition(CallState.inCall);
+        }
         break;
 
       case 'ice':
@@ -411,6 +511,24 @@ class CallService {
   }
 
   // ── 通话记录 ──
+
+  /// 通話結束時上報一次 ICE/質量摘要（去重，避免 reset 重複觸發）
+  void _emitIceSummary(CallState state) {
+    if (_summarySent || _peerPhone == null) return;
+    _summarySent = true;
+    final duration = _callStartTime == null
+        ? 0
+        : DateTime.now().difference(_callStartTime!).inSeconds;
+    _events.add({
+      'type': 'ice_summary',
+      'callId': _callId,
+      'peer': _peerPhone,
+      'state': state.name,
+      'connected': _everConnected,
+      'durationSec': duration,
+      ...iceStats,
+    });
+  }
 
   void _emitCallRecord() {
     if (_callStartTime == null || _peerPhone == null) {
@@ -509,7 +627,7 @@ class CallService {
   void _onMySpeech(String text, String translated) {
     _mySpeech = text;
     _mySpeechTranslated = translated;
-    _events.add({'type': 'mySpeech', 'text': text});
+    _events.add({'type': 'my_speech', 'text': text});
     if (_callId.isNotEmpty && _peerPhone != null) {
       _signal.sendSubtitle(_callId, text, translated, _peerPhone!);
     }

@@ -4,6 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
 import '../services/signaling_service.dart';
+import '../services/ice_server_service.dart';
+import '../services/ice_metrics_service.dart';
+import '../services/server_url.dart';
 import '../services/session_restore_service.dart';
 import '../services/network_monitor.dart';
 import '../models/call.dart';
@@ -26,7 +29,9 @@ import 'call_provider.dart';
 /// 设置相关 → SettingsProvider
 /// 通话状态相关 → CallProvider
 class AppProvider extends ChangeNotifier {
-  final SignalingService signaling = SignalingService();
+  /// 全局唯一的信令实例 — 由 main.dart 注入，
+  /// 必须与 CallService 使用同一个实例，否则通话事件无法送达。
+  final SignalingService signaling;
   late final SettingsProvider settings;
   late final CallProvider callProvider;
 
@@ -56,6 +61,7 @@ class AppProvider extends ChangeNotifier {
   AppProvider({
     required this.settings,
     required this.callProvider,
+    required this.signaling,
   }) {
     signaling.events.listen(_onSignalEvent);
     callProvider.callService.events.listen(_onCallServiceEvent);
@@ -64,7 +70,7 @@ class AppProvider extends ChangeNotifier {
   /// 异步初始化：加载设置 → 恢复通话 → 标记就绪
   Future<void> init() async {
     // 注入设置到翻译管道
-    callProvider.setPipelineApiKey(settings.apiKey);
+    await callProvider.setPipelineApiKey(settings.apiKey);
     callProvider.setPipelineLanguages(settings.myLang, settings.peerLang);
     callProvider.setPipelineTts(settings.ttsEnabled);
 
@@ -83,6 +89,13 @@ class AppProvider extends ChangeNotifier {
         _connected = true;
         _phone = e['phone'];
         notifyListeners();
+        // 登录完成后换取短期 TURN 凭证；失败不阻断通话（回落 STUN）
+        if (_authToken != null && _authToken!.isNotEmpty) {
+          unawaited(IceServerService().refresh(
+            serverUrl: settings.serverUrl,
+            token: _authToken!,
+          ));
+        }
         break;
       case 'disconnected':
         _connected = false;
@@ -115,6 +128,28 @@ class AppProvider extends ChangeNotifier {
       _persistSnapshot(Map<String, dynamic>.from(e['snapshot'] as Map));
     }
     if (e['type'] == 'snapshot_clear') _clearSnapshot();
+    if (e['type'] == 'ice_summary') unawaited(_reportIceSummary(e));
+  }
+
+  /// 上報通話 ICE 摘要 — 失敗靜默，不影響用戶
+  Future<void> _reportIceSummary(Map<String, dynamic> e) async {
+    final token = _authToken;
+    if (token == null || token.isEmpty) return;
+    await IceMetricsService().report(
+      serverUrl: settings.serverUrl,
+      token: token,
+      metrics: {
+        'callId': e['callId'],
+        'connected': e['connected'],
+        'relayUsed': e['relayUsed'],
+        'host': e['host'],
+        'srflx': e['srflx'],
+        'relay': e['relay'],
+        'turnConfigured': e['turnConfigured'],
+        'durationSec': e['durationSec'],
+        'state': e['state'],
+      },
+    );
   }
 
   // ── 网络监控 ──
@@ -186,9 +221,7 @@ class AppProvider extends ChangeNotifier {
       _toast = '正在获取认证...';
       notifyListeners();
       try {
-        final baseUrl = settings.serverUrl
-            .replaceAll('wss://', 'https://')
-            .replaceAll('ws://', 'http://');
+        final baseUrl = httpBaseUrl(settings.serverUrl);
         final resp = await http
             .post(
               Uri.parse('$baseUrl/api/login'),
@@ -221,12 +254,24 @@ class AppProvider extends ChangeNotifier {
       }
     }
 
+    if (_authToken == null || _authToken!.isEmpty) {
+      _toast = '认证失败：请检查服务器地址，或确认账号已注册';
+      notifyListeners();
+      return;
+    }
+
     _toast = '正在连接...';
     notifyListeners();
-    await signaling.connect(settings.serverUrl, phone, token: _authToken);
-    await Future.delayed(Duration.zero);
-    if (!_connected) {
-      _toast = '网络连接失败，请检查服务器地址和网络';
+    try {
+      await signaling.connect(settings.serverUrl, phone, token: _authToken);
+      await Future.delayed(Duration.zero);
+      if (!_connected) {
+        _toast = '网络连接失败，请检查服务器地址和网络';
+        notifyListeners();
+      }
+    } catch (e) {
+      _connected = false;
+      _toast = '登录失败: $e';
       notifyListeners();
     }
   }
@@ -235,6 +280,8 @@ class AppProvider extends ChangeNotifier {
     signaling.disconnect();
     _connected = false;
     _phone = null;
+    _authToken = null; // 换号登录必须重新获取 JWT，避免身份与注册手机号不一致
+    IceServerService().reset();
     notifyListeners();
   }
 

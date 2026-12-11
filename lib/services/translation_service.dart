@@ -87,9 +87,8 @@ class TranslationService {
       List.unmodifiable(_enginePriority);
 
   /// 兼容旧 API：设置 DeepSeek API Key
-  void setApiKey(String key) {
-    _config.saveApiKey(TranslationEngine.deepseek, key);
-  }
+  Future<void> setApiKey(String key) =>
+      _config.saveApiKey(TranslationEngine.deepseek, key);
 
   // ── 主翻译入口 ──
 

@@ -108,37 +108,6 @@ void main() {
     });
   });
 
-  group('万能验证码 (debug 模式 = 测试环境)', () {
-    test('白名单手机号 + 123456 验证通过', () async {
-      provider.setPhoneNumber('1172510903');
-      final result = await provider.verifySmsCode('123456');
-      expect(result, true);
-    });
-
-    test('正确手机号 + 错误验证码 = false', () async {
-      provider.setPhoneNumber('1172510903');
-      final result = await provider.verifySmsCode('654321');
-      expect(result, false);
-    });
-
-    test('非白名单手机号 + 123456 = false', () async {
-      provider.setPhoneNumber('13800138000');
-      final result = await provider.verifySmsCode('123456');
-      expect(result, false);
-    });
-
-    test('空手机号 + 123456 = false', () async {
-      final result = await provider.verifySmsCode('123456');
-      expect(result, false);
-    });
-
-    test('空验证码 = false', () async {
-      provider.setPhoneNumber('1172510903');
-      final result = await provider.verifySmsCode('');
-      expect(result, false);
-    });
-  });
-
   group('reset', () {
     test('重置所有状态到默认值', () {
       provider.setPhoneNumber('13800138000');

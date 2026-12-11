@@ -1,0 +1,29 @@
+# TLS / WSS 叠加配置
+#
+# 用法：
+#   export SERVER_NAME=call.example.com
+#   export LETSENCRYPT_DIR=/etc/letsencrypt   # 证书目录（需已签发）
+#   docker compose -f server/docker-compose.yml \
+#                  -f server/docker-compose.tls.yml up -d
+#
+# 证书获取/续期见 server/DEPLOY.md「Nginx 反代 + WSS」章节。
+
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: talktranslate-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - "SERVER_NAME=${SERVER_NAME:?请设置 SERVER_NAME 域名}"
+      - SIGNALING_UPSTREAM=signaling:3459
+      # 只替换这两个变量，保留 nginx 自身的 $host/$http_upgrade 等变量
+      - NGINX_ENVSUBST_FILTER=^(SERVER_NAME|SIGNALING_UPSTREAM)$
+    volumes:
+      - ./nginx.compose.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${LETSENCRYPT_DIR:-/etc/letsencrypt}:/etc/letsencrypt:ro
+      - ./certbot-webroot:/var/www/certbot:ro
+    depends_on:
+      - signaling

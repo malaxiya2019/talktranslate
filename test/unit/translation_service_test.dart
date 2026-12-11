@@ -107,8 +107,11 @@ void main() {
     });
 
     test('setApiKey saves to deepseek (backward compatible)', () async {
-      service.setApiKey('sk-test-key-12345');
-      final key = await EngineConfigService().getApiKey(TranslationEngine.deepseek);
+      // 纯 Dart 测试没有 FlutterSecureStorage 插件，注入内存存储替身
+      final config = EngineConfigService.withStore(_MemoryConfigStore());
+      final service = TranslationService(config: config);
+      await service.setApiKey('sk-test-key-12345');
+      final key = await config.getApiKey(TranslationEngine.deepseek);
       expect(key, equals('sk-test-key-12345'));
     });
 
@@ -232,4 +235,22 @@ void main() {
       expect(entry.createdAt, equals(now));
     });
   });
+}
+
+/// 测试替身：不依赖平台插件的内存存储
+class _MemoryConfigStore implements EngineConfigStore {
+  final Map<String, String> _map = {};
+
+  @override
+  Future<String?> read(String key) async => _map[key];
+
+  @override
+  Future<void> write(String key, String value) async {
+    _map[key] = value;
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    _map.remove(key);
+  }
 }

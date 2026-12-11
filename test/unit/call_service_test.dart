@@ -61,7 +61,7 @@ void main() {
       ];
       // 通话层事件类型
       final callEvents = [
-        'status', 'subtitle', 'mySpeech',
+        'status', 'subtitle', 'my_speech',
         'toast', 'call_record', 'snapshot', 'snapshot_clear',
       ];
       expect(signalEvents, isNotEmpty);
@@ -77,9 +77,9 @@ void main() {
       final allTypes = [
         'auth_ok', 'registered', 'disconnected',
         'online', 'incoming', 'error', 'pong',
-        'status', 'subtitle', 'mySpeech',
+        'status', 'subtitle', 'my_speech',
         'toast', 'call_record', 'snapshot', 'snapshot_clear',
-        'remoteStream', 'subtitle',
+        'remote_stream', 'subtitle',
       ];
       for (final t in allTypes) {
         expect(t, matches(r'^[a-z_]+$'));

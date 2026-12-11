@@ -36,7 +36,7 @@ class CallProvider extends ChangeNotifier {
     switch (event['type']) {
       case 'status':
       case 'subtitle':
-      case 'mySpeech':
+      case 'my_speech':
       case 'toast':
       case 'call_record':
       case 'snapshot':
@@ -54,8 +54,8 @@ class CallProvider extends ChangeNotifier {
   void enterBackgroundMode() => callService.enterBackgroundMode();
 
   /// 注入 API Key 到翻译管道
-  void setPipelineApiKey(String key) {
-    callService.pipeline.setApiKey(key);
+  Future<void> setPipelineApiKey(String key) {
+    return callService.pipeline.setApiKey(key);
   }
 
   /// 注入语言偏好到翻译管道

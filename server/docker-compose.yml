@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   signaling:
     build: .
@@ -10,8 +8,8 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3459
-      # JWT — 生产环境务必改掉
-      - JWT_SECRET=Q749NVbigqgQqcLiEIFpMtisnlyR24OeVphnAGfrH6o=
+      # JWT — 必须通过环境变量传入，禁止把密钥写进仓库
+      - "JWT_SECRET=${JWT_SECRET:?请先设置 JWT_SECRET 环境变量}"
       # PostgreSQL
       - PG_HOST=postgres
       - PG_PORT=5432
@@ -23,11 +21,46 @@ services:
       - PG_CONNECT_TIMEOUT=5000
       # Redis
       - REDIS_URL=redis://redis:6380
+      # 短信网关（生产必填；本地开发可直接 node index.js 用 console provider）
+      - "SMS_WEBHOOK_URL=${SMS_WEBHOOK_URL:?请设置 SMS_WEBHOOK_URL 短信网关地址}"
+      - SMS_WEBHOOK_TOKEN=${SMS_WEBHOOK_TOKEN:-}
+      # TURN 短期凭证（与 coturn 的 static-auth-secret 保持一致）
+      - "TURN_SECRET=${TURN_SECRET:?请先设置 TURN_SECRET 环境变量}"
+      - "TURN_URLS=${TURN_URLS:?请先设置 TURN_URLS（客户端可达的 turn: 地址）}"
+      - TURN_TTL=${TURN_TTL:-3600}
     depends_on:
       redis:
         condition: service_started
       postgres:
         condition: service_started
+      coturn:
+        condition: service_started
+
+  # ── TURN 中继（coturn）──
+  # 注意：TURN_URLS 必须使用手机能访问到的公网地址，不能填容器名
+  coturn:
+    image: coturn/coturn:4.6.2
+    container_name: talktranslate-turn
+    restart: unless-stopped
+    ports:
+      - "3478:3478/tcp"
+      - "3478:3478/udp"
+      - "49160-49200:49160-49200/udp"
+    command:
+      - "-n"
+      - "--log-file=stdout"
+      - "--lt-cred-mech"
+      - "--use-auth-secret"
+      - "--static-auth-secret=${TURN_SECRET:?请先设置 TURN_SECRET 环境变量}"
+      - "--realm=${TURN_REALM:-talktranslate}"
+      - "--fingerprint"
+      - "--no-cli"
+      - "--no-tls"
+      - "--no-dtls"
+      - "--min-port=49160"
+      - "--max-port=49200"
+      # 云主机若为「私网 IP + NAT 公网 IP」，取消下一行注释并填公网 IP
+      # - "--external-ip=${TURN_EXTERNAL_IP}"
 
   redis:
     image: redis:7-alpine

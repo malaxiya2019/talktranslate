@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import '../providers/settings_provider.dart';
 import 'dart:convert';
 import '../providers/app_provider.dart';
+import '../services/server_url.dart';
 import '../l10n/l10n.dart';
 
 class RegisterScreen extends StatefulWidget {
@@ -32,20 +33,23 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   Future<void> _register() async {
     final username = _usernameCtl.text.trim();
-    final phone = _phoneCtl.text.trim();
+    final rawPhone = _phoneCtl.text.trim();
+    // 与登录页保持一致：未带国家码时补 +86（E.164）
+    final phone = rawPhone.startsWith('+') ? rawPhone : '+86$rawPhone';
     final password = _passwordCtl.text;
     final confirm = _confirmCtl.text;
 
     if (username.isEmpty) return _error(L10n.of(context)!.usernameHint);
-    if (phone.length < 9) return _error(L10n.of(context)!.phoneHint);
+    if (rawPhone.length < 9) return _error(L10n.of(context)!.phoneHint);
     if (password.length < 6) return _error(L10n.of(context)!.pwdMinLength);
     if (password != confirm) return _error(L10n.of(context)!.pwdNotMatch);
 
     setState(() => _loading = true);
 
     try {
-      final baseUrl = context.read<SettingsProvider>().serverUrl
-          .replaceAll('wss://', 'https://').replaceAll('ws://', 'http://');
+      final baseUrl = httpBaseUrl(
+        context.read<SettingsProvider>().serverUrl,
+      );
       final url = '$baseUrl/api/register';
       // Also try without the path if it's a cloudflare tunnel
       final resp = await http.post(

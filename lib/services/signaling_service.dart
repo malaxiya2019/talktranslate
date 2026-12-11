@@ -71,9 +71,13 @@ class SignalingService {
   /// 握手流程：
   ///   [connect] → [auth (JWT)] → [auth_ok] → [register (phone)] → [registered] ✓
   ///
-  /// [token] 可选：传递 JWT token 进行身份认证。
-  /// 不传 token 时向后兼容（直接 register），但生产环境建议始终携带。
+  /// [token] 必填：服务端强制要求先 auth 再 register。
+  /// 缺少 token 直接抛异常，避免建立无法通话的“假在线”连接。
   Future<void> connect(String url, String phone, {String? token}) async {
+    if (token == null || token.isEmpty) {
+      _emitEvent({'type': 'error', 'message': '缺少认证令牌，请重新登录'});
+      throw StateError('缺少认证令牌，请重新登录');
+    }
     _serverUrl = url;
     _phone = phone;
     _authToken = token;
@@ -118,6 +122,16 @@ class SignalingService {
               _handlePong(msg);
               break;
 
+            case 'error':
+              // 握手期间的服务端拒绝（未认证/身份不匹配）必须让 connect 失败
+              if (!_registered && !connected.isCompleted) {
+                connected.completeError(
+                  Exception(msg['message'] ?? '信令握手失败'),
+                );
+              }
+              _emitEvent({'type': 'error', 'message': msg['message']});
+              break;
+
             default:
               // 普通业务消息：只在握手完成后才投递
               if (_authenticated && _registered) {
@@ -132,10 +146,17 @@ class SignalingService {
           _emitEvent({'type': 'error', 'message': '信令连接异常: $e'});
         },
         onDone: () {
+          final wasRegistered = _registered;
           _channel = null;
           _authenticated = false;
           _registered = false;
-          if (!connected.isCompleted) connected.complete();
+          if (!connected.isCompleted) {
+            if (wasRegistered) {
+              connected.complete();
+            } else {
+              connected.completeError(Exception('连接在注册前关闭'));
+            }
+          }
           _emitEvent({'type': 'disconnected'});
         },
         cancelOnError: false,
@@ -145,13 +166,7 @@ class SignalingService {
       await _channel!.ready;
 
       // 第一步：发送 Auth（携带 JWT Token）
-      if (_authToken != null && _authToken!.isNotEmpty) {
-        send({'type': 'auth', 'token': _authToken});
-      } else {
-        // 无 Token → 跳过 Auth 步骤，直接 Register（向后兼容）
-        _authenticated = true;
-        send({'type': 'register', 'phone': phone});
-      }
+      send({'type': 'auth', 'token': _authToken});
 
       // 等待握手完成（auth + register），超时 15 秒
       await connected.future.timeout(const Duration(seconds: 15));
@@ -199,10 +214,10 @@ class SignalingService {
   void call(String to) => send({'type': 'call', 'to': to});
   void accept(String callId) => send({'type': 'accept', 'callId': callId});
   void reject(String callId) => send({'type': 'reject', 'callId': callId});
-  void sendOffer(String callId, String sdp) =>
-      send({'type': 'offer', 'callId': callId, 'sdp': sdp});
-  void sendAnswer(String callId, String sdp) =>
-      send({'type': 'answer', 'callId': callId, 'sdp': sdp});
+  void sendOffer(String callId, String sdp, String to) =>
+      send({'type': 'offer', 'callId': callId, 'sdp': sdp, 'to': to});
+  void sendAnswer(String callId, String sdp, String to) =>
+      send({'type': 'answer', 'callId': callId, 'sdp': sdp, 'to': to});
   void sendIce(String callId, Map<String, dynamic> candidate, String to) =>
       send({'type': 'ice', 'callId': callId, 'candidate': candidate, 'to': to});
   void sendSubtitle(String callId, String text, String translated, String to) =>

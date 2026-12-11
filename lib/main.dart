@@ -26,6 +26,7 @@ void main() async {
   final appProvider = AppProvider(
     settings: settings,
     callProvider: callProvider,
+    signaling: signaling,
   );
   await appProvider.init();
 

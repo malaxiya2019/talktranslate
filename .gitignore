@@ -38,6 +38,12 @@ api_key.txt
 android/key.properties
 *.jks
 
+# TLS / ACME
+server/certbot-webroot/*
+!server/certbot-webroot/.gitkeep
+server/certs/
+*.pem
+
 # 系统文件
 .DS_Store
 Thumbs.db
@@ -53,7 +59,6 @@ android/app/keystore_b64.txt
 
 # Server 数据文件（含用户信息）
 server/data/
-server/nginx.conf
 
 # 签名密钥
 android/app/upload-keystore.jks

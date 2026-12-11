@@ -18,7 +18,7 @@ enum CallState {
 
   static const _transitions = {
     CallState.idle: {CallState.connecting, CallState.ringing},
-    CallState.connecting: {CallState.inCall, CallState.failed, CallState.idle},
+    CallState.connecting: {CallState.inCall, CallState.failed},
     CallState.ringing: {CallState.inCall, CallState.idle},
     CallState.inCall: {CallState.reconnecting, CallState.idle},
     CallState.reconnecting: {CallState.inCall, CallState.failed},

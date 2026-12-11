@@ -54,7 +54,7 @@ class TranslationPipeline {
   // ── 配置 ──
 
   /// 设置 DeepSeek API Key（兼容旧接口）
-  void setApiKey(String key) => _translator.setApiKey(key);
+  Future<void> setApiKey(String key) => _translator.setApiKey(key);
 
   /// 设置引擎优先级列表
   void setEnginePriority(List<TranslationEngine> engines) {

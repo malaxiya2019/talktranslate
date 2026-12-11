@@ -6,6 +6,7 @@ import '../providers/app_provider.dart';
 import '../providers/call_provider.dart';
 import '../providers/settings_provider.dart';
 import '../providers/login_provider.dart';
+import '../services/sms_auth_service.dart';
 import '../widgets/language_selector_bottom_sheet.dart';
 import 'call_screen.dart';
 import 'settings_screen.dart';
@@ -64,6 +65,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   static const _defaultServer = '';
   final _loginProvider = LoginProvider();
+  final _smsService = SmsAuthService();
+  bool _smsBusy = false;
 
   @override
   void initState() {
@@ -430,16 +433,50 @@ class _HomeScreenState extends State<HomeScreen> {
                   width: double.infinity,
                   height: 44,
                   child: OutlinedButton(
-                    onPressed: () {
-                      if (_phoneCtl.text.trim().length >= 6) {
-                        setState(() {
-                          _sentCode = true;
-                          _codeCountdown = 60;
-                        });
-                        _startCountdown();
-                        if (!kReleaseMode) _codeCtl.text = '123456';
-                      }
-                    },
+                    onPressed: (_smsBusy || _phoneCtl.text.trim().length < 9)
+                        ? null
+                        : () async {
+                            final settings =
+                                context.read<SettingsProvider>();
+                            final server = _serverCtl.text.trim();
+                            if (server.isEmpty) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('请先填写服务器地址'),
+                                ),
+                              );
+                              return;
+                            }
+                            await settings.setServer(server);
+                            setState(() => _smsBusy = true);
+                            final result = await _smsService.sendCode(
+                              serverUrl: server,
+                              phone: _loginProvider.e164Phone,
+                            );
+                            if (!mounted) return;
+                            setState(() {
+                              _smsBusy = false;
+                              if (result.ok) {
+                                _sentCode = true;
+                                _codeCountdown = 60;
+                              }
+                            });
+                            if (!result.ok) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    result.message ?? '验证码发送失败',
+                                  ),
+                                ),
+                              );
+                              return;
+                            }
+                            _startCountdown();
+                            // 仅本地开发（服务端 SMS_EXPOSE_CODE）会返回 devCode
+                            if (result.devCode != null) {
+                              _codeCtl.text = result.devCode!;
+                            }
+                          },
                     style: OutlinedButton.styleFrom(
                       side: BorderSide(
                         color: Colors.blue.withValues(alpha: 0.3),
@@ -522,12 +559,45 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: ElevatedButton(
                   onPressed:
                       (_loginProvider.isLoginButtonEnabled &&
+                          !_smsBusy &&
                           _codeCtl.text.length >= 4)
                       ? () async {
-                            await _loginProvider.verifySmsCode(_codeCtl.text);
-                            await context.read<SettingsProvider>().setServer(_serverCtl.text.trim());
+                            final settings =
+                                context.read<SettingsProvider>();
+                            final server = _serverCtl.text.trim();
+                            if (server.isEmpty) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('请先填写服务器地址'),
+                                ),
+                              );
+                              return;
+                            }
+                            setState(() => _smsBusy = true);
+                            final result = await _smsService.verifyCode(
+                              serverUrl: server,
+                              phone: _loginProvider.e164Phone,
+                              code: _codeCtl.text.trim(),
+                            );
+                            if (!mounted) return;
+                            if (!result.ok || result.token == null) {
+                              setState(() => _smsBusy = false);
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    result.message ?? '验证码错误',
+                                  ),
+                                ),
+                              );
+                              return;
+                            }
+                            // 保存服务端签发的 JWT 后再建立信令连接
+                            p.setAuthToken(result.token!);
+                            await settings.setServer(server);
                             await p.login(_loginProvider.e164Phone);
-                            if (mounted && p.connected) {
+                            if (!mounted) return;
+                            setState(() => _smsBusy = false);
+                            if (p.connected) {
                               Navigator.pushReplacementNamed(context, '/app');
                             }
                           }

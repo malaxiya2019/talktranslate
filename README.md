@@ -6,7 +6,7 @@
 
 [![Build APK](https://github.com/malaxiya2019/talktranslate/actions/workflows/build-apk.yml/badge.svg)](https://github.com/malaxiya2019/talktranslate/actions/workflows/build-apk.yml)
 [![GitHub release](https://img.shields.io/badge/version-2.0.2-blue)](https://github.com/malaxiya2019/talktranslate/releases)
-![Tests](https://img.shields.io/badge/tests-185%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-243%20passing-brightgreen)
 
 </div>
 
@@ -22,11 +22,13 @@ Speak your language, the other person hears it in theirs.
 ## Features / 功能特性
 
 - 📞 **WebRTC 实时通话** — 全双工语音，低延迟
+- 🔁 **TURN 中继** — 登录后签发短期凭证，对称 NAT / CGNAT 下也能接通
 - 🌍 **12 种语言互译** — 中/英/日/韩/西/法/德/葡/阿/泰/越/俄
 - 🤖 **多翻译引擎** — DeepSeek / OpenAI / Claude / DeepL / 百度
 - 🏠 **悬浮窗模式** — 通话中最小化，字幕实时显示
 - 🔐 **加密存储** — API Key 通过 FlutterSecureStorage 硬件级加密
-- 👤 **用户系统** — 手机号注册 + JWT 认证
+- 👤 **用户系统** — 手机号注册 + 短信验证码登录 + JWT 认证
+- 🗄️ **数据持久化** — PostgreSQL 保存用户、呼叫记录、ICE 指标与审计日志
 - 🛡️ **端到端加密** — 信令通过 WebSocket Secure (WSS)
 
 ## How it works / 工作原理
@@ -82,6 +84,9 @@ lib/
 │   ├── call_state_machine.dart       # 通话状态机
 │   ├── call_stream_manager.dart      # 双流异步管理器
 │   ├── signaling_service.dart        # WebSocket 信令
+│   ├── ice_server_service.dart       # STUN / 短期 TURN 凭证
+│   ├── ice_metrics_service.dart      # ICE 質量指標上報
+│   ├── sms_auth_service.dart         # 短信驗證碼登錄
 │   ├── translation_pipeline.dart     # STT→翻译→TTS 流水线
 │   ├── engine_config_service.dart    # 翻译引擎配置
 │   ├── network_monitor.dart          # 网络状态监听
@@ -112,10 +117,18 @@ lib/
 
 ```
 server/
-├── index.js              # 信令服务器（WebSocket + REST API）
+├── index.js              # 启动入口（连接 Redis/PG + 监听端口）
+├── app.js                # 信令服务器核心（WebSocket + REST API）
+├── data_store.js         # 数据访问层（PostgreSQL / Redis 回退）
+├── db.js                 # PostgreSQL 连接与迁移
+├── sms.js                # 短信网关 provider
+├── migrations/           # PostgreSQL 表结构
+├── test/                 # 信令 / PG / 短信集成测试
 ├── Dockerfile            # Docker 构建
-├── docker-compose.yml    # 完整部署（含 Redis + PostgreSQL）
-├── nginx.conf            # Nginx 反代 + WSS 配置
+├── docker-compose.yml    # 完整部署（含 Redis + PostgreSQL + coturn）
+├── docker-compose.tls.yml# Nginx / TLS 叠加配置
+├── nginx.conf            # 主机 Nginx 反代 + WSS 配置
+├── nginx.compose.conf.template  # 容器 Nginx 模板
 └── DEPLOY.md             # 部署指南
 ```
 
@@ -137,7 +150,8 @@ server/
 ## Testing / 测试
 
 ```bash
-flutter test  # 105 个测试全部通过
+flutter test test/unit/   # Flutter 单元测试 243 项
+cd server && npm test     # 服务端双端信令集成测试（内存 Redis，无需外部依赖）
 ```
 
 ## Release Checklist / 发布清单

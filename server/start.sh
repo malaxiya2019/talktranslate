@@ -14,7 +14,8 @@ fi
 # ── 环境变量 ──
 export REDIS_URL="redis://localhost:6379"
 export PG_HOST="/data/data/com.termux/files/usr/tmp"
-export JWT_SECRET="Q749NVbigqgQqcLiEIFpMtisnlyR24OeVphnAGfrH6o="
+: "${JWT_SECRET:?请先设置 JWT_SECRET 环境变量}"
+export JWT_SECRET
 
 # ── 启动 ──
 cd /data/data/com.termux/files/home/workspace/talktranslate/server

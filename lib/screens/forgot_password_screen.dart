@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'dart:convert';
 import '../providers/settings_provider.dart';
 import '../providers/app_provider.dart';
+import '../services/server_url.dart';
 
 /// 忘记密码页面
 ///
@@ -36,8 +37,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   }
 
   String get _baseUrl {
-    final url = context.read<SettingsProvider>().serverUrl;
-    return url.replaceAll('wss://', 'https://').replaceAll('ws://', 'http://');
+    return httpBaseUrl(context.read<SettingsProvider>().serverUrl);
   }
 
   Future<void> _sendCode() async {
